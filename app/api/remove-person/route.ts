@@ -12,11 +12,68 @@ const replicate = () =>
     useFileOutput: false,
   });
 
+function jsonForPrediction(
+  p: { status: string; output?: unknown; error?: unknown; id: string }
+) {
+  if (p.status === "succeeded" && p.output != null) {
+    try {
+      const url = normalizeReplicateImageOutput(p.output);
+      return NextResponse.json({ status: "succeeded" as const, url });
+    } catch {
+      return NextResponse.json(
+        { status: "failed" as const, error: "Replicate 未返回有效图片地址" },
+        { status: 200 }
+      );
+    }
+  }
+  if (p.status === "failed" || p.status === "canceled") {
+    const err = p.error;
+    const detail =
+      typeof err === "string"
+        ? err
+        : err != null
+          ? JSON.stringify(err)
+          : "Replicate 处理失败";
+    return NextResponse.json({
+      status: p.status,
+      error: "图片处理失败，请稍后重试",
+      detail,
+    });
+  }
+  return NextResponse.json({ status: p.status });
+}
+
 type Body = {
   imageBase64: string;
   maskBase64: string;
   imageMime?: string;
 };
+
+export async function GET(req: Request) {
+  if (!process.env.REPLICATE_API_TOKEN) {
+    return NextResponse.json(
+      { error: "服务器未配置 REPLICATE_API_TOKEN" },
+      { status: 500 }
+    );
+  }
+  const id = new URL(req.url).searchParams.get("id");
+  if (!id?.trim()) {
+    return NextResponse.json({ error: "缺少 id" }, { status: 400 });
+  }
+  try {
+    const p = await replicate().predictions.get(id.trim());
+    return jsonForPrediction(
+      p as { status: string; output?: unknown; error?: unknown; id: string }
+    );
+  } catch (e) {
+    const detail = errorMessageForClient(e);
+    console.error("remove-person poll", detail, e);
+    return NextResponse.json(
+      { error: "查询处理状态失败", detail },
+      { status: 500 }
+    );
+  }
+}
 
 export async function POST(req: Request) {
   if (!process.env.REPLICATE_API_TOKEN) {
@@ -45,17 +102,21 @@ export async function POST(req: Request) {
         `[remove-person] 警告: 主图过大 (${imageKB}KB)，压缩可能未生效`
       );
     }
-    const t0 = Date.now();
-    const out = await replicate().run(REPLICATE_BRIA_REF as `${string}/${string}`, {
+    const prediction = await replicate().predictions.create({
+      model: REPLICATE_BRIA_REF,
       input: {
         image: `data:${imageMime};base64,${body.imageBase64}`,
         mask: `data:image/png;base64,${body.maskBase64}`,
       },
     });
-    const elapsedS = ((Date.now() - t0) / 1000).toFixed(1);
-    console.log(`[remove-person] Replicate 处理耗时: ${elapsedS}s`);
-    const url = normalizeReplicateImageOutput(out);
-    return NextResponse.json({ url });
+    if (!prediction.id) {
+      return NextResponse.json(
+        { error: "Replicate 未返回任务 id" },
+        { status: 500 }
+      );
+    }
+    console.log(`[remove-person] 已创建预测: ${prediction.id}`);
+    return NextResponse.json({ id: prediction.id });
   } catch (e) {
     const detail = errorMessageForClient(e);
     console.error("remove-person", detail, e);

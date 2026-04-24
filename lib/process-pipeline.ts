@@ -12,6 +12,9 @@ import {
 const API_TIMEOUT_MS = 120_000;
 const TOTAL_TIMEOUT_MS = 240_000;
 const API_LONG_EDGE = 1500;
+/** 单次轮询查询（GET）应在数秒内完成 */
+const POLL_GET_TIMEOUT_MS = 30_000;
+const POLL_INTERVAL_MS = 1_500;
 
 export const PROCESS_STEP_LABELS = [
   "处理照片",
@@ -114,7 +117,13 @@ export function loadImageFromFile(file: File): Promise<HTMLImageElement> {
   });
 }
 
-type ApiJson = { url?: string; error?: string; detail?: string };
+type ApiJson = {
+  url?: string;
+  error?: string;
+  detail?: string;
+  id?: string;
+  status?: string;
+};
 
 function messageFromApi(res: Response, j: ApiJson): string {
   if (j.detail && String(j.detail).trim()) {
@@ -124,6 +133,58 @@ function messageFromApi(res: Response, j: ApiJson): string {
     return humanizeReplicateError(j.error);
   }
   return `请求失败（${res.status}）`;
+}
+
+/**
+ * Replicate 异步：POST 得 id 后，短 GET 轮询直到成功或失败（避免单请求长挂导致浏览器超时）
+ */
+async function waitForReplicateUrl(
+  startPath: string,
+  startInit: RequestInit,
+  pollPathForId: (id: string) => string
+): Promise<string> {
+  const startRes = await fetchWithTimeout(
+    startPath,
+    startInit,
+    API_TIMEOUT_MS
+  );
+  const startJson: ApiJson = await startRes.json().catch(() => ({}));
+  if (!startRes.ok) {
+    throw new Error(messageFromApi(startRes, startJson));
+  }
+  const id = startJson.id;
+  if (!id || typeof id !== "string") {
+    throw new Error(
+      startJson.error
+        ? humanizeReplicateError(String(startJson.error).trim())
+        : "未收到处理任务 id"
+    );
+  }
+  const t0 = Date.now();
+  for (;;) {
+    if (Date.now() - t0 > TOTAL_TIMEOUT_MS) {
+      throw new Error("API_CALL_TIMEOUT");
+    }
+    const url = pollPathForId(id);
+    const res = await fetchWithTimeout(
+      url,
+      { method: "GET" },
+      POLL_GET_TIMEOUT_MS
+    );
+    const j: ApiJson = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(messageFromApi(res, j));
+    }
+    if (j.status === "succeeded" && j.url) {
+      return j.url;
+    }
+    if (j.status === "failed" || j.status === "canceled") {
+      throw new Error(messageFromApi({ ...res, ok: false } as Response, j));
+    }
+    await new Promise((r) => {
+      setTimeout(r, POLL_INTERVAL_MS);
+    });
+  }
 }
 
 function runWithTotalTimeout(
@@ -182,18 +243,14 @@ export async function processUserImage(
       (async () => {
         const form = new FormData();
         form.append("image", apiFile, apiFile.name);
-        return fetchWithTimeout(
+        return waitForReplicateUrl(
           "/api/remove-bg",
           { method: "POST", body: form },
-          API_TIMEOUT_MS
+          (id) => `/api/remove-bg?id=${encodeURIComponent(id)}`
         );
       })(),
     ]);
-    const bgJson: ApiJson = await bgRes.json().catch(() => ({}));
-    if (!bgRes.ok || !bgJson.url) {
-      throw new Error(messageFromApi(bgRes, bgJson));
-    }
-    const transparentPersonURL = bgJson.url;
+    const transparentPersonURL = bgRes;
     onEvent({ type: "poseAndSeg", status: "done" });
 
     onEvent({ type: "erase", status: "processing" });
@@ -204,20 +261,15 @@ export async function processUserImage(
       ? apiFile.type
       : "image/jpeg";
 
-    const erRes = await fetchWithTimeout(
+    const cleanBackgroundURL = await waitForReplicateUrl(
       "/api/remove-person",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ imageBase64, maskBase64, imageMime }),
       },
-      API_TIMEOUT_MS
+      (id) => `/api/remove-person?id=${encodeURIComponent(id)}`
     );
-    const erJson: ApiJson = await erRes.json().catch(() => ({}));
-    if (!erRes.ok || !erJson.url) {
-      throw new Error(messageFromApi(erRes, erJson));
-    }
-    const cleanBackgroundURL = erJson.url;
     onEvent({ type: "erase", status: "done" });
 
     onEvent({ type: "polish", status: "processing" });
