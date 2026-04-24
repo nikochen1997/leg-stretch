@@ -18,14 +18,36 @@ npm run dev
 | `REPLICATE_API_TOKEN` | 必须（API 去背景/抠人）。 |
 | `NEXT_PUBLIC_USE_LOCAL_TEST` | 可选。`true` 为本地无 Key 的测试模式。 |
 
+## 推送到 GitHub（公域）
+
+在 `leg-stretch` 目录下已执行过 `git init` 与首次提交。若你本地尚未有 `origin`：
+
+```bash
+cd 路径/到/leg-stretch
+# 在 GitHub 上新建 public 空仓库，例如 nikochen1997/leg-stretch
+git remote add origin https://github.com/<你的用户名>/<仓库名>.git
+git branch -M main
+git push -u origin main
+```
+
+若本机已配置好 `gh`：
+
+```bash
+gh repo create <仓库名> --public --source=. --remote=origin --push
+```
+
 ## 部署到 Vercel
 
-1. 把本仓库推送到 GitHub（或 GitLab / Bitbucket）。
-2. 在 [Vercel](https://vercel.com) 中 **Import** 该仓库，Framework 选 **Next.js**。
-3. 在 **Settings → Environment Variables** 中配置 `REPLICATE_API_TOKEN`（与 `.env.example` 一致），生产环境需勾选 **Production**（及 Preview 若需要）。
-4. 保存后 **Redeploy**。
+1. 把本仓库先完整 **push 到 GitHub**。
+2. 登录 [Vercel](https://vercel.com) → **Add New… → Project** → **Import** 该 GitHub 仓库，Framework 选 **Next.js**（默认即可）。
+3. **Settings → Environment Variables** 中新增 `REPLICATE_API_TOKEN`（与 `.env.example` / `.env.local.example` 一致），勾选 **Production**（需要预览环境则同样勾选 Preview）。
+4. **Deploy**；改环境变量后如未自动重建，在部署页选 **Redeploy**。
 
 `@vercel/analytics` 已接入；若不需要可在 `app/layout.tsx` 中移除。
+
+## 安全说明
+
+- **不要** 把 `REPLICATE_API_TOKEN` 写进已提交的源文件。若曾误提交，请先在 Replicate 控制台**轮换**密钥。
 
 ## 许可证
 
